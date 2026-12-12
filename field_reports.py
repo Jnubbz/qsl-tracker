@@ -134,7 +134,7 @@ def report_dir(report_id: str) -> Path:
 def grid_to_latlon(grid: str) -> tuple[float, float] | None:
     """Centre of a Maidenhead locator (2, 4, 6 or 8 characters)."""
     g = (grid or "").strip()
-    if len(g) < 2 or len(g) % 2:
+    if len(g) < 2 or len(g) % 2 or g[:4].upper() == "AA00":
         return None
     g = g[:8]
     try:
@@ -185,6 +185,19 @@ def adif_coord(value: str) -> float | None:
         return round(float(v), 5)
     except ValueError:
         return None
+
+
+def bogus_point(lat, lon) -> bool:
+    """Positions that mean "unknown": the AA00 grid corner (-90, -180),
+    which QRZ and some loggers hand back for an empty locator, the poles
+    in general, and 0,0 ("Null Island")."""
+    if lat is None or lon is None:
+        return False
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return True
+    return abs(lat) > 89.0 or abs(lon) > 180.5 or (abs(lat) < 0.02 and abs(lon) < 0.02)
 
 
 def distance_km(lat1, lon1, lat2, lon2) -> float:
@@ -330,7 +343,7 @@ def rows_from_adif(qsos) -> list[dict]:
                 p2p = ",".join(refs)
                 break
         lat, lon = adif_coord(f.get("lat", "")), adif_coord(f.get("lon", ""))
-        loc = "latlon" if lat is not None and lon is not None else ""
+        loc = "latlon" if lat is not None and lon is not None and not bogus_point(lat, lon) else ""
         grid = (f.get("gridsquare") or "").strip()
         if not loc and grid:
             pt = grid_to_latlon(grid)
@@ -387,6 +400,24 @@ def _my_station(qsos) -> dict:
 # Locating contacts
 # ---------------------------------------------------------------------
 
+# Rough middle of each US state (and DC), for a contact whose log entry
+# names the state but has no usable grid and isn't on QRZ. Drawn hollow.
+US_STATE_CENTERS = {
+    "AL": (32.8, -86.8), "AK": (64.0, -152.0), "AZ": (34.3, -111.7), "AR": (34.9, -92.4),
+    "CA": (37.2, -119.5), "CO": (39.0, -105.5), "CT": (41.6, -72.7), "DE": (39.0, -75.5),
+    "DC": (38.9, -77.0), "FL": (28.6, -82.4), "GA": (32.7, -83.4), "HI": (20.8, -156.3),
+    "ID": (44.4, -114.6), "IL": (40.0, -89.2), "IN": (39.9, -86.3), "IA": (42.1, -93.5),
+    "KS": (38.5, -98.4), "KY": (37.5, -85.3), "LA": (31.0, -92.0), "ME": (45.4, -69.2),
+    "MD": (39.0, -76.8), "MA": (42.3, -71.8), "MI": (44.3, -85.4), "MN": (46.3, -94.3),
+    "MS": (32.7, -89.7), "MO": (38.4, -92.5), "MT": (47.0, -109.6), "NE": (41.5, -99.8),
+    "NV": (39.3, -116.6), "NH": (43.7, -71.6), "NJ": (40.2, -74.7), "NM": (34.4, -106.1),
+    "NY": (42.9, -75.5), "NC": (35.5, -79.4), "ND": (47.5, -100.5), "OH": (40.3, -82.8),
+    "OK": (35.6, -97.5), "OR": (43.9, -120.6), "PA": (40.9, -77.8), "RI": (41.7, -71.5),
+    "SC": (33.9, -80.9), "SD": (44.4, -100.2), "TN": (35.9, -86.4), "TX": (31.5, -99.3),
+    "UT": (39.3, -111.7), "VT": (44.1, -72.7), "VA": (37.5, -78.9), "WA": (47.4, -120.5),
+    "WV": (38.6, -80.6), "WI": (44.6, -89.9), "WY": (43.0, -107.6),
+}
+
 def _photomap_locations() -> dict:
     """The QSL Photo Map's QRZ cache, read once (it lives in S3)."""
     try:
@@ -404,7 +435,10 @@ def _apply_location(row: dict, loc: dict, source: str) -> bool:
         pt = grid_to_latlon(loc["grid"])
         if pt:
             lat, lon = pt
-    if lat is None or lon is None:
+    if (lat is None or lon is None or bogus_point(lat, lon)) and loc.get("grid"):
+        pt = grid_to_latlon(loc["grid"])
+        lat, lon = pt if pt else (None, None)
+    if lat is None or lon is None or bogus_point(lat, lon):
         return False
     row["lat"], row["lon"], row["loc"] = round(float(lat), 5), round(float(lon), 5), source
     if not row.get("state") and loc.get("state") and len(str(loc["state"])) <= 3:
@@ -421,7 +455,11 @@ def locate_rows(data: dict, rows: list[dict], qrz_key: str | None, budget_s: flo
     if lookup is None:
         from qrz import lookup_location as lookup
     cache = data.setdefault("locations", {})
-    needs = [r for r in rows if r.get("loc") in ("", None, "dxcc")]
+    for r in rows:  # older reports may hold an "unknown" position
+        if bogus_point(r.get("lat"), r.get("lon")):
+            r["lat"] = r["lon"] = None
+            r["loc"] = ""
+    needs = [r for r in rows if r.get("loc") in ("", None, "dxcc", "state")]
     counts = {"qrz": 0, "cache": 0, "dxcc": 0, "missing": 0, "qrz_skipped": 0}
     if not needs:
         return counts
@@ -457,15 +495,20 @@ def locate_rows(data: dict, rows: list[dict], qrz_key: str | None, budget_s: flo
                 logger.info("QRZ lookup for %s failed: %s", call, exc)
         elif hit is None:
             counts["qrz_skipped"] += 1
-        if row.get("loc") != "dxcc":
-            pt = _entity_point(row.get("country", ""))
-            if pt:
-                row["lat"], row["lon"], row["loc"] = pt[0], pt[1], "dxcc"
-                counts["dxcc"] += 1
-                continue
-            counts["missing"] += 1
-        else:
+        if row.get("loc") in ("dxcc", "state"):
             counts["dxcc"] += 1
+            continue
+        st = US_STATE_CENTERS.get(row.get("state", "")) if _is_us(row) else None
+        if st:
+            row["lat"], row["lon"], row["loc"] = st[0], st[1], "state"
+            counts["dxcc"] += 1
+            continue
+        pt = _entity_point(row.get("country", ""))
+        if pt:
+            row["lat"], row["lon"], row["loc"] = pt[0], pt[1], "dxcc"
+            counts["dxcc"] += 1
+            continue
+        counts["missing"] += 1
     return counts
 
 
@@ -526,11 +569,13 @@ def compute_stats(report: dict) -> dict:
     dists = []
     if my_lat is not None and my_lon is not None:
         for r in rows:
-            if r.get("lat") is None or r.get("loc") == "dxcc" and r.get("country") == me.get("country"):
+            if r.get("lat") is None or r.get("loc") in ("dxcc", "state") and r.get("country") == me.get("country"):
                 continue
             km = distance_km(my_lat, my_lon, r["lat"], r["lon"])
             r_km = round(km)
             dists.append(r_km)
+            if r.get("loc") in ("dxcc", "state"):
+                continue
             if far is None or km > far[0]:
                 far = (km, r)
 
@@ -762,7 +807,9 @@ def relocate(rid: str, qrz_key: str | None, lookup=None, budget_s: float = 20.0)
         # Forget cached "not found" misses so a retry really retries.
         for r in rep["qsos"]:
             c = base_call(r["call"])
-            if r.get("loc") in ("", None, "dxcc") and data["locations"].get(c, {}).get("lat") is None:
+            hit = data["locations"].get(c, {})
+            if (r.get("loc") in ("", None, "dxcc", "state") or bogus_point(r.get("lat"), r.get("lon"))) and (
+                    hit.get("lat") is None or bogus_point(hit.get("lat"), hit.get("lon"))):
                 data["locations"].pop(c, None)
         counts = locate_rows(data, rep["qsos"], qrz_key, budget_s=budget_s, lookup=lookup)
         rep["updated_at"] = time.time()
@@ -821,6 +868,17 @@ def delete_report(rid: str) -> bool:
         return True
 
 
+def _clean_rows(rows: list[dict]) -> list[dict]:
+    """Rows as stored, minus "unknown" positions saved before those were
+    caught (they show as not on the map until Fill missing locations)."""
+    out = []
+    for r in rows:
+        if bogus_point(r.get("lat"), r.get("lon")):
+            r = dict(r, lat=None, lon=None, loc="")
+        out.append(r)
+    return out
+
+
 def get_report(rid: str) -> dict | None:
     if not valid_id(rid):
         return None
@@ -829,6 +887,7 @@ def get_report(rid: str) -> dict | None:
     if not rep:
         return None
     rep = dict(rep)
+    rep["qsos"] = _clean_rows(rep.get("qsos", []))
     rep["park_info"] = [data["parks"].get(ref) or {"ref": ref, "name": ""} for ref in rep["parks"]]
     rep["stats"] = compute_stats(rep)
     return rep
@@ -841,8 +900,9 @@ def list_reports(published_only: bool = False) -> list[dict]:
         if published_only and not rep.get("published"):
             continue
         r = dict(rep)
+        r["qsos"] = _clean_rows(rep.get("qsos", []))
         r["park_info"] = [data["parks"].get(ref) or {"ref": ref, "name": ""} for ref in rep["parks"]]
-        r["stats"] = compute_stats(rep)
+        r["stats"] = compute_stats(r)
         out.append(r)
     out.sort(key=lambda r: (r["stats"]["first"] or "", r["created_at"]), reverse=True)
     return out
@@ -1030,7 +1090,7 @@ def public_report(rid: str, include_drafts: bool = False) -> dict | None:
             "p2p": r.get("p2p", ""),
             "lat": r.get("lat"),
             "lon": r.get("lon"),
-            "approx": r.get("loc") == "dxcc",
+            "approx": r.get("loc") in ("dxcc", "state"),
             "km": km,
         })
     out = public_summary(rep)

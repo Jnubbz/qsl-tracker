@@ -102,10 +102,10 @@ def test_report_from_log_and_stats():
                              {"date": "2026-12-11", "qsos": 3, "valid": False}]
     assert s["valid"] is True
     assert s["farthest"]["call"] == "DL1AA"
-    # N0GRID came from QRZ; K4XYZ isn't on QRZ, so it's placed by country.
+    # N0GRID came from QRZ; K4XYZ isn't on QRZ, so it goes to the middle of FL.
     by_call = {q["call"]: q for q in rep["qsos"]}
     assert by_call["N0GRID"]["loc"] == "qrz" and by_call["N0GRID"]["state"] == "OH"
-    assert by_call["K4XYZ"]["loc"] == "dxcc"
+    assert by_call["K4XYZ"]["loc"] == "state"  # FL in the log, not on QRZ
     assert counts["qrz"] == 1
     assert rep["station"]["source"] == "park"
 
@@ -225,3 +225,42 @@ def test_delete_needs_id(client):
     client.post(f"/admin/field/{rid}/delete", data={"csrf_token": "tok", "confirm": rid})
     assert fr.get_report(rid) is None
     assert not fr.report_dir(rid).exists()
+
+
+def test_unknown_aa00_positions_are_not_antarctica(isolated, monkeypatch):
+    """QRZ / loggers give AA00 (-90, -180) for 'no location'. Seen live:
+    W6MJZ (TN) landed at -89.98, -179.96."""
+    assert fr.grid_to_latlon("AA00aa") is None
+    assert fr.bogus_point(-89.9773, -179.955) and fr.bogus_point(0, 0)
+    assert not fr.bogus_point(28.4, -81.7)
+
+    log = "<EOH>\n" + rec("W6MJZ", "20261011", "1354", grid="AA00aa", state="TN", country="United States of America")
+    log += "".join(rec(f"W{i}ZZ", "20261011", f"14{i:02d}", grid="EM73") for i in range(3))
+
+    class Unknown:
+        grid, lat, lon, state, country = "AA00aa", -89.9773, -179.955, "TN", "United States"
+
+    monkeypatch.setattr(qrz, "lookup_location", lambda key, call: Unknown())
+    rid, _ = fr.create_from_adif(log, qrz_key="k")
+    rep = fr.get_report(rid)
+    w6 = next(q for q in rep["qsos"] if q["call"] == "W6MJZ")
+    assert w6["loc"] == "state" and (w6["lat"], w6["lon"]) == fr.US_STATE_CENTERS["TN"]
+    assert rep["stats"]["farthest"]["call"] != "W6MJZ"
+    pub = fr.public_report(rid, include_drafts=True)
+    assert next(q for q in pub["qso_list"] if q["call"] == "W6MJZ")["approx"] is True
+
+
+def test_old_report_with_antarctica_point_is_cleaned(isolated):
+    rid, _ = fr.create_from_adif(sample_log())
+    with fr._lock:
+        data = fr._load()
+        row = data["reports"][rid]["qsos"][0]
+        row.update(lat=-89.9773, lon=-179.955, loc="qrz")
+        data["locations"][fr.base_call(row["call"])] = {"lat": -89.9773, "lon": -179.955, "grid": "AA00aa"}
+        fr._save(data)
+    rep = fr.get_report(rid)
+    assert rep["qsos"][0]["lat"] is None and rep["qsos"][0]["loc"] == ""
+    assert all(not fr.bogus_point(q["lat"], q["lon"]) for q in fr.public_report(rid, True)["qso_list"])
+    fr.relocate(rid, "k")  # Fill missing locations: falls back to the state
+    rep = fr.get_report(rid)
+    assert rep["qsos"][0]["loc"] in ("state", "qrz") and rep["qsos"][0]["lat"] > 20

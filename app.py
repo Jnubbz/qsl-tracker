@@ -922,7 +922,7 @@ def _locate_message(counts: dict) -> str | None:
     if counts.get("qrz"):
         bits.append(f"{counts['qrz']} looked up on QRZ")
     if counts.get("dxcc"):
-        bits.append(f"{counts['dxcc']} placed by country only")
+        bits.append(f"{counts['dxcc']} placed by state or country only")
     if counts.get("missing"):
         bits.append(f"{counts['missing']} not on the map")
     if counts.get("qrz_skipped"):

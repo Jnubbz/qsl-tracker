@@ -104,13 +104,13 @@
   <section class="card" id="map-status">
     <h2>Log and map</h2>
     {% set exact = rep.qsos | selectattr('loc', 'in', ['grid', 'latlon', 'qrz']) | list | length %}
-    {% set rough = rep.qsos | selectattr('loc', 'equalto', 'dxcc') | list | length %}
+    {% set rough = rep.qsos | selectattr('loc', 'in', ['dxcc', 'state']) | list | length %}
     <p class="muted">
       Log: {{ rep.adif_name }}. Operating position:
       {% if rep.station.lat is not none %}{{ '%.4f' | format(rep.station.lat) }}, {{ '%.4f' | format(rep.station.lon) }}
         ({{ {'my_latlon': 'from MY_LAT/MY_LON', 'park': "the park's location", 'my_grid': 'from MY_GRIDSQUARE'}[rep.station.source] }})
       {% else %}unknown (no park location or MY_GRIDSQUARE), so no distances{% endif %}.<br>
-      On the map: {{ exact }} placed by grid or QRZ{% if rough %}, {{ rough }} by country only{% endif %}{% if rep.qsos | length - exact - rough %}, {{ rep.qsos | length - exact - rough }} missing{% endif %}.
+      On the map: {{ exact }} placed by grid or QRZ{% if rough %}, {{ rough }} by state or country only{% endif %}{% if rep.qsos | length - exact - rough %}, {{ rep.qsos | length - exact - rough }} missing{% endif %}.
     </p>
     {% if rough or rep.qsos | length - exact - rough %}
       <form method="post" action="{{ url_for('admin_field_locate', rid=rep.id) }}" class="inline-form">
