@@ -538,3 +538,20 @@ as `<slug>.<ext>`, one per song. Public, cookie-free routes:
 them. Song list: `oot_songs.SONGS`. `.mid`/`.midi` files are played by
 `static/oot/midi-player.js` (Web Audio synth; same file as kn0ble.com
 `oot/midi-player.js` -- keep the two identical).
+
+## Field Reports (kn0ble.com/field)
+
+`/admin/field`: upload a POTA activation's ADIF log. The park comes from
+MY_SIG_INFO / MY_POTA_REF (or type it in), its name and position from
+api.pota.app, and contacts without a grid are looked up on QRZ with the
+admin's QRZ session (20-second budget; "Fill missing locations" retries).
+Each report starts as a draft. The edit page has the title, write-up,
+Radio and Antenna dropdowns (they remember past entries, "Add new..."
+adds one, MY_RIG / MY_ANTENNA fill them in), photos (resized to 2400 px,
+EXIF and GPS stripped, uploaded one per request), and Published.
+
+Storage: `field_reports/` on the data volume (`index.json` plus a folder
+per report with `log.adi` and photos). Code: `field_reports.py`.
+Public, read-only, published reports only: `/field-reports/index.json`,
+`/field-reports/report/<id>.json`, `/field-reports/photos/<id>/<file>`.
+kn0ble.com's nginx proxies them as `/field/api/` and `/field/photos/`.

@@ -23,6 +23,7 @@ from flask import Flask, Response, abort, flash, jsonify, redirect, render_templ
 
 import db
 import labels
+import field_reports
 import oot_songs
 import tv_channels
 import tv_fetch
@@ -233,7 +234,7 @@ def utc_time(ts) -> str:
         return ""
 
 
-SESSIONLESS_ENDPOINTS = frozenset({"healthz", "oot_audio_manifest", "oot_audio_file", "tv_config", "tv_config_internal"})
+SESSIONLESS_ENDPOINTS = frozenset({"healthz", "field_public_index", "field_public_report", "field_public_photo", "oot_audio_manifest", "oot_audio_file", "tv_config", "tv_config_internal"})
 
 
 @app.before_request
@@ -307,6 +308,9 @@ def request_too_large(_exc):
         "request_qsl": "request_qsl",
         "admin_oot_upload": "admin_oot",
         "admin_tv_upload": "admin_tv",
+        "admin_field_new": "admin_field",
+        "admin_field_photos": "admin_field",
+        "admin_field_adif": "admin_field",
     }
     return redirect(url_for(targets.get(request.endpoint, "index")))
 
@@ -888,6 +892,265 @@ def oot_audio_file(name):
     if not path.is_file():
         abort(404)
     return send_file(path, mimetype=oot_songs.AUDIO_TYPES[ext], conditional=True, max_age=86400)
+
+
+# ---------------------------------------------------------------------
+# Field Reports (kn0ble.com/field). Josh uploads an activation's ADIF at
+# /admin/field, adds a write-up, gear and photos, and publishes it.
+# kn0ble.com's nginx proxies /field/api/ and /field/photos/ to the
+# public /field-reports/ routes below. Stored by field_reports on the
+# data volume.
+# ---------------------------------------------------------------------
+
+def _read_adif_upload():
+    upload = request.files.get("adif")
+    if upload is None or not upload.filename:
+        return None, None, "Pick an ADIF (.adi) file first."
+    raw = upload.read()
+    if not raw.strip():
+        return None, None, "That file is empty."
+    for enc in ("utf-8-sig", "latin-1"):
+        try:
+            return raw.decode(enc), upload.filename, None
+        except UnicodeDecodeError:
+            continue
+    return None, None, "Couldn't read that file as text."
+
+
+def _locate_message(counts: dict) -> str | None:
+    bits = []
+    if counts.get("qrz"):
+        bits.append(f"{counts['qrz']} looked up on QRZ")
+    if counts.get("dxcc"):
+        bits.append(f"{counts['dxcc']} placed by country only")
+    if counts.get("missing"):
+        bits.append(f"{counts['missing']} not on the map")
+    if counts.get("qrz_skipped"):
+        bits.append(f"{counts['qrz_skipped']} still to look up (press Fill missing locations)")
+    return "Map positions: " + ", ".join(bits) + "." if bits else None
+
+
+@app.route("/admin/field")
+@admin_required
+def admin_field():
+    return render_template(
+        "admin_field.html",
+        reports=field_reports.list_reports(),
+        gear=field_reports.gear_lists(),
+        max_mb=MAX_UPLOAD_BYTES // (1024 * 1024),
+    )
+
+
+@app.route("/admin/field/new", methods=["POST"])
+@admin_required
+def admin_field_new():
+    text, name, err = _read_adif_upload()
+    if err:
+        flash(err, "error")
+        return redirect(url_for("admin_field"))
+    try:
+        rid, counts = field_reports.create_from_adif(
+            text, name, extra_refs=request.form.get("parks", ""), qrz_key=qrz_key_or_none()
+        )
+    except ValueError as exc:
+        flash(f"Couldn't make a report from that log: {exc}.", "error")
+        return redirect(url_for("admin_field"))
+    radio, antenna = _gear_from_form()
+    if radio or antenna:
+        rep = field_reports.get_report(rid)
+        field_reports.update_meta(rid, rep["title"], ",".join(rep["parks"]), "", False,
+                                  radio=radio or rep.get("radio", ""), antenna=antenna or rep.get("antenna", ""))
+    flash("Draft saved. Add a write-up and photos, then publish it.", "success")
+    msg = _locate_message(counts)
+    if msg:
+        flash(msg, "warning")
+    return redirect(url_for("admin_field_edit", rid=rid))
+
+
+def _gear_from_form() -> tuple[str, str]:
+    """The Radio / Antenna dropdowns. Picking "Add new..." sends
+    __new__ plus the typed name in <kind>_new."""
+    out = []
+    for kind in ("radio", "antenna"):
+        typed = request.form.get(f"{kind}_new", "").strip()
+        val = request.form.get(kind, "").strip()
+        if typed or val == "__new__":
+            val = typed
+        out.append(val)
+    return out[0], out[1]
+
+
+@app.route("/admin/field/<rid>", methods=["GET", "POST"])
+@admin_required
+def admin_field_edit(rid):
+    rep = field_reports.get_report(rid)
+    if not rep:
+        abort(404)
+    if request.method == "POST":
+        for ref, name in zip(request.form.getlist("park_ref"), request.form.getlist("park_name")):
+            if name.strip():
+                field_reports.set_park_name(ref, name)
+        radio, antenna = _gear_from_form()
+        missing = field_reports.update_meta(
+            rid,
+            request.form.get("title", ""),
+            request.form.get("parks", ""),
+            request.form.get("notes", ""),
+            request.form.get("published") == "1",
+            refresh_parks=request.form.get("refresh_parks") == "1",
+            radio=radio,
+            antenna=antenna,
+        )
+        flash("Saved.", "success")
+        if missing:
+            flash("No park name found for " + ", ".join(missing) + ". Type it in below.", "warning")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    return render_template(
+        "admin_field_edit.html",
+        rep=rep,
+        gear=field_reports.gear_lists(),
+        public_url=f"https://kn0ble.com/field/{rid}",
+        max_mb=MAX_UPLOAD_BYTES // (1024 * 1024),
+    )
+
+
+@app.route("/admin/field/<rid>/adif", methods=["POST"])
+@admin_required
+def admin_field_adif(rid):
+    text, name, err = _read_adif_upload()
+    if err:
+        flash(err, "error")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    try:
+        counts = field_reports.replace_adif(rid, text, name, qrz_key=qrz_key_or_none())
+    except KeyError:
+        abort(404)
+    except ValueError as exc:
+        flash(f"Couldn't use that log: {exc}.", "error")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    flash("Log replaced.", "success")
+    msg = _locate_message(counts)
+    if msg:
+        flash(msg, "warning")
+    return redirect(url_for("admin_field_edit", rid=rid))
+
+
+@app.route("/admin/field/<rid>/locate", methods=["POST"])
+@admin_required
+def admin_field_locate(rid):
+    key = qrz_key_or_none()
+    if not key:
+        flash("Log in to QRZ first (admin login does that) so contacts can be looked up.", "error")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    try:
+        counts = field_reports.relocate(rid, key)
+    except KeyError:
+        abort(404)
+    flash(_locate_message(counts) or "Every contact already has a map position.", "warning")
+    return redirect(url_for("admin_field_edit", rid=rid) + "#map-status")
+
+
+@app.route("/admin/field/<rid>/photos", methods=["POST"])
+@admin_required
+def admin_field_photos(rid):
+    """One or more photos. The page's script sends them one per request
+    (so a phone's worth of photos never hits the upload limit) and asks
+    for JSON; without the script, the form posts them all at once."""
+    wants_json = request.headers.get("Accept", "").startswith("application/json")
+    files = [f for f in request.files.getlist("photos") if f and f.filename]
+    if not files:
+        if wants_json:
+            return jsonify(ok=False, error="no file"), 400
+        flash("Pick one or more photos first.", "error")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    saved, errors = 0, []
+    for f in files:
+        if not field_reports.photo_ext_ok(f.filename):
+            errors.append(f"{f.filename}: not a photo type this takes (jpg, png, webp, heic)")
+            continue
+        try:
+            field_reports.add_photo(rid, f.stream)
+            saved += 1
+        except KeyError:
+            abort(404)
+        except ValueError as exc:
+            errors.append(f"{f.filename}: {exc}")
+    if wants_json:
+        return jsonify(ok=not errors, saved=saved, errors=errors), (200 if saved else 400)
+    if saved:
+        flash(f"Added {saved} photo{'s' if saved != 1 else ''}.", "success")
+    for e in errors:
+        flash(e, "error")
+    return redirect(url_for("admin_field_edit", rid=rid) + "#photos")
+
+
+@app.route("/admin/field/<rid>/photo", methods=["POST"])
+@admin_required
+def admin_field_photo_edit(rid):
+    action = request.form.get("action", "")
+    if action not in ("caption", "cover", "left", "right", "delete"):
+        abort(400)
+    try:
+        field_reports.edit_photo(rid, request.form.get("file", ""), action, request.form.get("caption", ""))
+    except KeyError:
+        flash("That photo is gone already.", "error")
+    return redirect(url_for("admin_field_edit", rid=rid) + "#photos")
+
+
+@app.route("/admin/field/<rid>/delete", methods=["POST"])
+@admin_required
+def admin_field_delete(rid):
+    if request.form.get("confirm") != rid:
+        flash("Type the report's id to delete it.", "error")
+        return redirect(url_for("admin_field_edit", rid=rid))
+    field_reports.delete_report(rid)
+    flash("Report deleted.", "success")
+    return redirect(url_for("admin_field"))
+
+
+@app.route("/admin/field/gear/remove", methods=["POST"])
+@admin_required
+def admin_field_gear_remove():
+    field_reports.remove_gear(request.form.get("kind", ""), request.form.get("name", ""))
+    return redirect(url_for("admin_field") + "#gear")
+
+
+@app.route("/admin/field/<rid>/preview.json")
+@admin_required
+def admin_field_preview(rid):
+    data = field_reports.public_report(rid, include_drafts=True)
+    if data is None:
+        abort(404)
+    return jsonify(data)
+
+
+@app.route("/field-reports/index.json")
+def field_public_index():
+    resp = jsonify(field_reports.public_index())
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/field-reports/report/<rid>.json")
+def field_public_report(rid):
+    data = field_reports.public_report(rid)
+    if data is None:
+        abort(404)
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/field-reports/photos/<rid>/<name>")
+def field_public_photo(rid, name):
+    """Photos of published reports only. URLs carry ?v=, so the cache
+    can be long. Drafts' photos are served to a logged-in admin."""
+    if not field_reports.is_published(rid) and not session.get("is_admin"):
+        abort(404)
+    path = field_reports.photo_path(rid, name)
+    if path is None:
+        abort(404)
+    return send_file(path, mimetype="image/jpeg", conditional=True, max_age=7 * 86400)
 
 
 # ---------------------------------------------------------------------

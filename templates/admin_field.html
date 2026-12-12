@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_field_gear.html" import gear_select %}
+{% block title %}Field Reports -- QSL Tracker{% endblock %}
+{% block content %}
+  <section class="card">
+    <div class="field-head">
+      <h1>Field Reports</h1>
+      <a href="https://kn0ble.com/field/" target="_blank" rel="noopener">Open kn0ble.com/field</a>
+    </div>
+    <p class="muted">Upload an activation's ADIF log. The park, date and contacts come from the log;
+      it's saved as a draft so you can add a write-up and photos before it goes live.</p>
+
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('admin_field_new') }}" class="field-form">
+      {% include "_csrf.html" %}
+      <label for="field-adif">ADIF log (.adi)</label>
+      <input id="field-adif" type="file" name="adif" accept=".adi,.adif,.txt" required>
+
+      <label for="field-parks">Park reference(s) <span class="muted">&mdash; only if the log doesn't have MY_SIG_INFO</span></label>
+      <input id="field-parks" type="text" name="parks" placeholder="US-1234, US-5678" autocapitalize="characters" spellcheck="false">
+
+      <div class="field-gear-row">
+        {{ gear_select('radio', 'Radio', gear.radio) }}
+        {{ gear_select('antenna', 'Antenna', gear.antenna) }}
+      </div>
+      <p class="muted field-hint">If your logger writes MY_RIG / MY_ANTENNA and you leave these blank, those are used.
+        Contacts without a grid are looked up on QRZ (about 20 seconds at most).</p>
+      <button type="submit">Upload log</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Activations</h2>
+    {% if reports %}
+      <ul class="field-list">
+        {% for r in reports %}
+          <li>
+            <a href="{{ url_for('admin_field_edit', rid=r.id) }}"><strong>{{ r.title }}</strong></a>
+            <span class="field-badge {{ 'is-live' if r.published else 'is-draft' }}">{{ 'Published' if r.published else 'Draft' }}</span>
+            <span class="muted">
+              {{ r.parks | join(', ') or 'no park' }} &middot; {{ r.stats.first[:10] }} &middot;
+              {{ r.stats.qsos }} QSO{{ 's' if r.stats.qsos != 1 else '' }} &middot;
+              {{ r.photos | length }} photo{{ 's' if r.photos | length != 1 else '' }}
+              {% if r.radio or r.antenna %}&middot; {{ [r.radio, r.antenna] | select | join(' / ') }}{% endif %}
+            </span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">None yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="card" id="gear">
+    <h2>Gear in the dropdowns</h2>
+    <p class="muted">Removing one only takes it off the dropdown; reports that used it keep it.</p>
+    {% for kind, label in [('radio', 'Radios'), ('antenna', 'Antennas')] %}
+      <h3 class="field-gear-h">{{ label }}</h3>
+      {% if gear[kind] %}
+        <ul class="field-gear-list">
+          {% for item in gear[kind] %}
+            <li>{{ item }}
+              <form method="post" action="{{ url_for('admin_field_gear_remove') }}" class="inline-form">
+                {% include "_csrf.html" %}
+                <input type="hidden" name="kind" value="{{ kind }}">
+                <input type="hidden" name="name" value="{{ item }}">
+                <button type="submit" class="link-button danger">Remove</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">None yet &mdash; add one with "Add new" above.</p>
+      {% endif %}
+    {% endfor %}
+  </section>
+  <script src="{{ url_for('static', filename='field/field_admin.js') }}"></script>
+{% endblock %}

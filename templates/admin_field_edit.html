@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% from "_field_gear.html" import gear_select %}
+{% block title %}{{ rep.title }} -- Field Reports{% endblock %}
+{% block content %}
+  {% set s = rep.stats %}
+  <section class="card">
+    <div class="field-head">
+      <h1>{{ rep.title }}</h1>
+      <span class="field-badge {{ 'is-live' if rep.published else 'is-draft' }}">{{ 'Published' if rep.published else 'Draft' }}</span>
+    </div>
+    <p class="muted">
+      <a href="{{ url_for('admin_field') }}">&larr; All field reports</a> &middot;
+      {% if rep.published %}
+        <a href="{{ public_url }}" target="_blank" rel="noopener">Open on kn0ble.com</a>
+      {% else %}
+        not on kn0ble.com yet &mdash; tick Published and save to put it at {{ public_url.replace('https://', '') }}
+      {% endif %}
+    </p>
+    <ul class="field-quick">
+      <li><strong>{{ s.qsos }}</strong> QSOs</li>
+      <li><strong>{{ s.unique_calls }}</strong> calls</li>
+      <li><strong>{{ s.states | length }}</strong> states</li>
+      <li><strong>{{ s.entities | length }}</strong> DXCC</li>
+      <li><strong>{{ s.p2p }}</strong> P2P</li>
+      <li>{% for d in s.utc_days %}{{ d.date }}: {{ d.qsos }} {{ '&#10003;' | safe if d.valid else '(under 10)' }}{% if not loop.last %}<br>{% endif %}{% endfor %}</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>Details</h2>
+    <form method="post" action="{{ url_for('admin_field_edit', rid=rep.id) }}" class="field-form">
+      {% include "_csrf.html" %}
+      <label for="f-title">Title</label>
+      <input id="f-title" type="text" name="title" value="{{ rep.title }}" maxlength="140">
+
+      <label for="f-parks">Park reference(s)</label>
+      <input id="f-parks" type="text" name="parks" value="{{ rep.parks | join(', ') }}" autocapitalize="characters" spellcheck="false">
+      {% for p in rep.park_info %}
+        <div class="field-park">
+          <input type="hidden" name="park_ref" value="{{ p.ref }}">
+          <span class="field-park-ref">{{ p.ref }}</span>
+          {% if p.name %}
+            <span>{{ p.name }}{% if p.location %} <span class="muted">({{ p.location }})</span>{% endif %}</span>
+            <input type="hidden" name="park_name" value="">
+          {% else %}
+            <input type="text" name="park_name" placeholder="Park name (POTA didn't answer)" maxlength="140" aria-label="Name for {{ p.ref }}">
+          {% endif %}
+        </div>
+      {% endfor %}
+      <label class="field-check"><input type="checkbox" name="refresh_parks" value="1"> Look the parks up again on pota.app</label>
+
+      <div class="field-gear-row">
+        {{ gear_select('radio', 'Radio', gear.radio, rep.radio) }}
+        {{ gear_select('antenna', 'Antenna', gear.antenna, rep.antenna) }}
+      </div>
+
+      <label for="f-notes">Write-up <span class="muted">&mdash; blank lines start a new paragraph</span></label>
+      <textarea id="f-notes" name="notes" rows="8" maxlength="20000">{{ rep.notes }}</textarea>
+
+      <label class="field-check"><input type="checkbox" name="published" value="1"{% if rep.published %} checked{% endif %}> Published on kn0ble.com/field</label>
+      <button type="submit">Save</button>
+    </form>
+  </section>
+
+  <section class="card" id="photos">
+    <h2>Photos</h2>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('admin_field_photos', rid=rep.id) }}"
+          class="field-form" id="field-photo-form">
+      {% include "_csrf.html" %}
+      <label for="field-photo-input">Add photos</label>
+      <input id="field-photo-input" type="file" name="photos" accept="image/*,.heic,.heif" multiple required>
+      <p class="muted field-hint">Resized to 2400 px and stripped of location data before saving. Up to {{ max_mb }} MB each.</p>
+      <p class="field-upload-status muted" id="field-photo-status" aria-live="polite"></p>
+      <button type="submit">Upload photos</button>
+    </form>
+
+    {% if rep.photos %}
+      <ul class="field-photos">
+        {% for p in rep.photos %}
+          <li class="{{ 'is-cover' if p.file == rep.cover else '' }}">
+            <img src="{{ url_for('field_public_photo', rid=rep.id, name=p.thumb) }}?v={{ rep.updated_at | int }}" alt="{{ p.caption or 'Photo ' ~ loop.index }}" loading="lazy">
+            {% if p.file == rep.cover %}<span class="field-badge is-live field-cover-tag">Cover</span>{% endif %}
+            <form method="post" action="{{ url_for('admin_field_photo_edit', rid=rep.id) }}" class="field-photo-tools">
+              {% include "_csrf.html" %}
+              <input type="hidden" name="file" value="{{ p.file }}">
+              <input type="text" name="caption" value="{{ p.caption }}" placeholder="Caption" maxlength="300" aria-label="Caption for photo {{ loop.index }}">
+              <div class="field-photo-buttons">
+                <button type="submit" name="action" value="caption" class="secondary">Save caption</button>
+                {% if p.file != rep.cover %}<button type="submit" name="action" value="cover" class="secondary">Make cover</button>{% endif %}
+                {% if not loop.first %}<button type="submit" name="action" value="left" class="secondary" aria-label="Move earlier">&larr;</button>{% endif %}
+                {% if not loop.last %}<button type="submit" name="action" value="right" class="secondary" aria-label="Move later">&rarr;</button>{% endif %}
+                <button type="submit" name="action" value="delete" class="link-button danger"
+                        onclick="return confirm('Delete this photo?')">Delete</button>
+              </div>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">No photos yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="card" id="map-status">
+    <h2>Log and map</h2>
+    {% set exact = rep.qsos | selectattr('loc', 'in', ['grid', 'latlon', 'qrz']) | list | length %}
+    {% set rough = rep.qsos | selectattr('loc', 'equalto', 'dxcc') | list | length %}
+    <p class="muted">
+      Log: {{ rep.adif_name }}. Operating position:
+      {% if rep.station.lat is not none %}{{ '%.4f' | format(rep.station.lat) }}, {{ '%.4f' | format(rep.station.lon) }}
+        ({{ {'my_latlon': 'from MY_LAT/MY_LON', 'park': "the park's location", 'my_grid': 'from MY_GRIDSQUARE'}[rep.station.source] }})
+      {% else %}unknown (no park location or MY_GRIDSQUARE), so no distances{% endif %}.<br>
+      On the map: {{ exact }} placed by grid or QRZ{% if rough %}, {{ rough }} by country only{% endif %}{% if rep.qsos | length - exact - rough %}, {{ rep.qsos | length - exact - rough }} missing{% endif %}.
+    </p>
+    {% if rough or rep.qsos | length - exact - rough %}
+      <form method="post" action="{{ url_for('admin_field_locate', rid=rep.id) }}" class="inline-form">
+        {% include "_csrf.html" %}
+        <button type="submit" class="secondary">Fill missing locations from QRZ</button>
+      </form>
+    {% endif %}
+
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('admin_field_adif', rid=rep.id) }}" class="field-form field-replace">
+      {% include "_csrf.html" %}
+      <label for="field-adif2">Replace the log <span class="muted">&mdash; photos, write-up and gear stay</span></label>
+      <input id="field-adif2" type="file" name="adif" accept=".adi,.adif,.txt" required>
+      <button type="submit" class="secondary">Replace log</button>
+    </form>
+  </section>
+
+  <section class="card field-danger">
+    <h2>Delete this report</h2>
+    <form method="post" action="{{ url_for('admin_field_delete', rid=rep.id) }}" class="field-form">
+      {% include "_csrf.html" %}
+      <label for="f-confirm">Type <code>{{ rep.id }}</code> to delete it with its photos</label>
+      <input id="f-confirm" type="text" name="confirm" autocomplete="off" spellcheck="false">
+      <button type="submit" class="secondary">Delete report</button>
+    </form>
+  </section>
+  <script src="{{ url_for('static', filename='field/field_admin.js') }}"></script>
+{% endblock %}

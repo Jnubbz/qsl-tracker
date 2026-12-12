@@ -1,0 +1,22 @@
+{# Radio / Antenna dropdown. Lists what's been used before; "Add new..."
+   shows a text box (field_gear.js). Without the script the text box is
+   always shown, and filling it in wins. #}
+{% macro gear_select(kind, label, items, current="") -%}
+  {% set cur = current or "" %}
+  <div class="field-gear">
+    <label for="gear-{{ kind }}">{{ label }}</label>
+    <select id="gear-{{ kind }}" name="{{ kind }}" class="field-gear-select" data-kind="{{ kind }}">
+      <option value=""{% if not cur %} selected{% endif %}>&mdash; none &mdash;</option>
+      {% for item in items %}
+        <option value="{{ item }}"{% if item == cur %} selected{% endif %}>{{ item }}</option>
+      {% endfor %}
+      {% if cur and cur not in items %}
+        <option value="{{ cur }}" selected>{{ cur }}</option>
+      {% endif %}
+      <option value="__new__">+ Add new {{ label | lower }}&hellip;</option>
+    </select>
+    <input type="text" name="{{ kind }}_new" class="field-gear-new" maxlength="80"
+           placeholder="New {{ label | lower }}, e.g. {{ 'Yaesu FT-891' if kind == 'radio' else 'EFHW 49:1' }}"
+           aria-label="New {{ label | lower }}">
+  </div>
+{%- endmacro %}

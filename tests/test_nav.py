@@ -21,6 +21,7 @@ ADMIN_LINKS = (
     "ADIF Address Extractor",
     "QSL Cards",
     "Card requests",
+    "Field Reports",
     "QSL Photo Map",
     "Request a Card",
 )
