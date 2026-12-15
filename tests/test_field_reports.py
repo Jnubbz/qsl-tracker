@@ -264,3 +264,63 @@ def test_old_report_with_antarctica_point_is_cleaned(isolated):
     fr.relocate(rid, "k")  # Fill missing locations: falls back to the state
     rep = fr.get_report(rid)
     assert rep["qsos"][0]["loc"] in ("state", "qrz") and rep["qsos"][0]["lat"] > 20
+
+
+# ---- /field/latest and /field/latest.png --------------------------------
+
+def test_latest_redirect_and_card(client):
+    import field_card
+
+    anon = client.application.test_client()
+    resp = anon.get("/field-reports/latest")
+    assert resp.status_code == 302 and resp.headers["Location"] == "/field/"
+    assert anon.get("/field-reports/latest.png").status_code == 404
+
+    older, _ = fr.create_from_adif(sample_log().replace("20261210", "20261001").replace("20261211", "20261002"))
+    newer, _ = fr.create_from_adif(sample_log())
+    fr.update_meta(older, "", "US-1234", "", True)
+    resp = anon.get("/field-reports/latest")
+    assert resp.status_code == 302 and resp.headers["Location"] == f"/field/{older}"
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["Cloudflare-CDN-Cache-Control"] == "no-store"
+    assert "set-cookie" not in {k.lower() for k in resp.headers.keys()}
+
+    png = anon.get("/field-reports/latest.png")
+    assert png.status_code == 200 and png.mimetype == "image/png"
+    assert png.headers["Cache-Control"] == "public, max-age=300"
+    assert png.headers["Cloudflare-CDN-Cache-Control"] == "no-store"
+    with Image.open(io.BytesIO(png.data)) as im:
+        assert im.size == (1200, 630)
+    first_bytes = png.data
+    stamp = field_card.png_path().stat().st_mtime_ns
+
+    # Asking again doesn't redraw.
+    anon.get("/field-reports/latest.png")
+    assert field_card.png_path().stat().st_mtime_ns == stamp
+
+    # Publishing a newer activation from the admin page swaps both.
+    sign_in_admin(client)
+    client.post(f"/admin/field/{newer}", data={"csrf_token": "tok", "title": "", "parks": "US-1234",
+                                               "notes": "", "published": "1"})
+    assert anon.get("/field-reports/latest").headers["Location"] == f"/field/{newer}"
+    assert field_card.png_path().stat().st_mtime_ns != stamp
+    assert anon.get("/field-reports/latest.png").data != first_bytes
+    assert '"id": "%s"' % newer in field_card._meta_path().read_text()
+
+    # Unpublishing it falls back to the older one; deleting all clears the card.
+    client.post(f"/admin/field/{newer}", data={"csrf_token": "tok", "title": "", "parks": "US-1234", "notes": ""})
+    assert anon.get("/field-reports/latest").headers["Location"] == f"/field/{older}"
+    client.post(f"/admin/field/{older}/delete", data={"csrf_token": "tok", "confirm": older})
+    assert anon.get("/field-reports/latest").headers["Location"] == "/field/"
+    assert anon.get("/field-reports/latest.png").status_code == 404
+    assert not field_card.png_path().exists()
+
+
+def test_card_without_location_or_states_still_renders():
+    import field_card
+
+    img = field_card.render({"parks": [{"ref": "US-0001", "name": "A Park With A Rather Long Name For Testing Wraps",
+                                        "location": "US-FL,US-GA"}],
+                             "first": "2026-12-01T10:00:00Z", "qsos": 3, "states": 0, "entities": 1,
+                             "valid": False, "station": {}, "qso_list": [], "stats": {}})
+    assert img.size == (1200, 630)

@@ -555,3 +555,17 @@ per report with `log.adi` and photos). Code: `field_reports.py`.
 Public, read-only, published reports only: `/field-reports/index.json`,
 `/field-reports/report/<id>.json`, `/field-reports/photos/<id>/<file>`.
 kn0ble.com's nginx proxies them as `/field/api/` and `/field/photos/`.
+
+### Latest-activation link and card (for the QRZ bio)
+
+`/field-reports/latest` redirects (302, `no-store`) to the newest published
+report, and `/field-reports/latest.png` is a 1200x630 card for it
+(`field_card.py`). kn0ble.com serves them as `/field/latest` and
+`/field/latest.png`. The card is drawn once, when a save on
+`/admin/field` changes the newest published report, and kept at
+`field_reports/latest.png`; requests just send the file (or draw it once
+if it's missing, as after a deploy). It's sent with
+`Cache-Control: public, max-age=300` and
+`Cloudflare-CDN-Cache-Control: no-store`, so Cloudflare's edge never
+caches it and browsers keep it 5 minutes. Fonts: Inter, in `fonts/`
+(SIL OFL, see `fonts/OFL.txt`). Bump `CARD_VERSION` after a design change.

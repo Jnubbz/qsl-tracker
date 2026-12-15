@@ -23,6 +23,7 @@ from flask import Flask, Response, abort, flash, jsonify, redirect, render_templ
 
 import db
 import labels
+import field_card
 import field_reports
 import oot_songs
 import tv_channels
@@ -234,7 +235,7 @@ def utc_time(ts) -> str:
         return ""
 
 
-SESSIONLESS_ENDPOINTS = frozenset({"healthz", "field_public_index", "field_public_report", "field_public_photo", "oot_audio_manifest", "oot_audio_file", "tv_config", "tv_config_internal"})
+SESSIONLESS_ENDPOINTS = frozenset({"healthz", "field_public_latest", "field_public_latest_png", "field_public_index", "field_public_report", "field_public_photo", "oot_audio_manifest", "oot_audio_file", "tv_config", "tv_config_internal"})
 
 
 @app.before_request
@@ -930,6 +931,15 @@ def _locate_message(counts: dict) -> str | None:
     return "Map positions: " + ", ".join(bits) + "." if bits else None
 
 
+def _refresh_field_card() -> None:
+    """Re-render kn0ble.com/field/latest.png if the newest published
+    report changed. Never lets a drawing problem break a save."""
+    try:
+        field_card.refresh()
+    except Exception:
+        app.logger.exception("latest field card render failed")
+
+
 @app.route("/admin/field")
 @admin_required
 def admin_field():
@@ -1001,6 +1011,7 @@ def admin_field_edit(rid):
             radio=radio,
             antenna=antenna,
         )
+        _refresh_field_card()
         flash("Saved.", "success")
         if missing:
             flash("No park name found for " + ", ".join(missing) + ". Type it in below.", "warning")
@@ -1028,6 +1039,7 @@ def admin_field_adif(rid):
     except ValueError as exc:
         flash(f"Couldn't use that log: {exc}.", "error")
         return redirect(url_for("admin_field_edit", rid=rid))
+    _refresh_field_card()
     flash("Log replaced.", "success")
     msg = _locate_message(counts)
     if msg:
@@ -1046,6 +1058,7 @@ def admin_field_locate(rid):
         counts = field_reports.relocate(rid, key)
     except KeyError:
         abort(404)
+    _refresh_field_card()
     flash(_locate_message(counts) or "Every contact already has a map position.", "warning")
     return redirect(url_for("admin_field_edit", rid=rid) + "#map-status")
 
@@ -1104,6 +1117,7 @@ def admin_field_delete(rid):
         flash("Type the report's id to delete it.", "error")
         return redirect(url_for("admin_field_edit", rid=rid))
     field_reports.delete_report(rid)
+    _refresh_field_card()
     flash("Report deleted.", "success")
     return redirect(url_for("admin_field"))
 
@@ -1151,6 +1165,40 @@ def field_public_photo(rid, name):
     if path is None:
         abort(404)
     return send_file(path, mimetype="image/jpeg", conditional=True, max_age=7 * 86400)
+
+
+# kn0ble.com/field/latest and /field/latest.png: always the newest
+# published activation, for places that can show a link and an image
+# but can't run scripts (the QRZ bio). Cloudflare-CDN-Cache-Control
+# keeps Cloudflare's edge from storing either; browsers may keep the
+# image 5 minutes.
+_NO_EDGE = {"Cloudflare-CDN-Cache-Control": "no-store"}
+
+
+@app.route("/field-reports/latest")
+def field_public_latest():
+    rid = field_card.latest_report_id()
+    resp = redirect(f"/field/{rid}" if rid else "/field/", code=302)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers.update(_NO_EDGE)
+    return resp
+
+
+@app.route("/field-reports/latest.png")
+def field_public_latest_png():
+    # Renders only if the newest report changed since the saved card
+    # (covers a fresh deploy); otherwise this is a file send.
+    try:
+        path = field_card.refresh()
+    except Exception:
+        app.logger.exception("latest field card render failed")
+        path = field_card.png_path() if field_card.png_path().is_file() else None
+    if path is None:
+        abort(404)
+    resp = send_file(path, mimetype="image/png", conditional=True, etag=True)
+    resp.headers["Cache-Control"] = "public, max-age=300"
+    resp.headers.update(_NO_EDGE)
+    return resp
 
 
 # ---------------------------------------------------------------------
